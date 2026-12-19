@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Design Export</title>
+<style>
+  /* Colours come from Figma's theme variables (enabled by themeColors: true), with
+     light-mode fallbacks so the page also renders outside Figma. */
+  :root {
+    --bg: var(--figma-color-bg, #ffffff);
+    --text: var(--figma-color-text, #1e1e1e);
+    --muted: var(--figma-color-text-secondary, #6b6b6b);
+    --border: var(--figma-color-border, #e6e6e6);
+    --brand: var(--figma-color-bg-brand, #0d99ff);
+    --on-brand: var(--figma-color-text-onbrand, #ffffff);
+    --danger: var(--figma-color-text-danger, #d93025);
+    --warning: var(--figma-color-text-warning, #b26b00);
+    --secondary-bg: var(--figma-color-bg-secondary, #f5f5f5);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font: 12px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
+  .muted { color: var(--muted); }
+  .file { margin-bottom: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  fieldset { border: 0; padding: 0; margin: 0 0 12px; }
+  legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+  label { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+  label.disabled { color: var(--muted); }
+  select {
+    margin-left: auto; font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px;
+  }
+  .row { display: flex; gap: 8px; margin-top: 14px; }
+  button, a.button {
+    font: inherit; font-weight: 500; border-radius: 6px; padding: 7px 14px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    text-decoration: none; display: inline-block; text-align: center;
+  }
+  button.primary, a.button.primary { background: var(--brand); color: var(--on-brand); border-color: transparent; }
+  button:disabled { opacity: .5; cursor: default; }
+  .grow { flex: 1; }
+  .bar { height: 6px; border-radius: 3px; background: var(--secondary-bg); overflow: hidden; margin: 8px 0 6px; }
+  .bar > div { height: 100%; width: 0; background: var(--brand); transition: width .15s; }
+  .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 8px 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--warning); }
+  ul.warnings { margin: 6px 0 0; padding-left: 16px; max-height: 120px; overflow: auto; color: var(--muted); }
+  pre {
+    white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto;
+    background: var(--secondary-bg); padding: 8px; border-radius: 4px; font-size: 11px;
+  }
+  .error { color: var(--danger); font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <h1>Design Export</h1>
+  <div class="file muted" id="fileName">&nbsp;</div>
+
+  <section id="setup">
+    <fieldset>
+      <legend>Scope</legend>
+      <label><input type="radio" name="scope" value="file" checked> Whole file</label>
+      <label id="selectionLabel" class="disabled">
+        <input type="radio" name="scope" value="selection" disabled> <span id="selectionText">Selection (nothing selected)</span>
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>Assets</legend>
+      <label><input type="checkbox" id="optPng" checked> Screens as PNG
+        <select id="optScale" aria-label="PNG scale">
+          <option value="1">1×</option>
+          <option value="2" selected>2×</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="optSvg" checked> Icons as SVG</label>
+      <label><input type="checkbox" id="optImages" checked> Image fills</label>
+    </fieldset>
+    <div class="row">
+      <button class="primary grow" id="exportBtn">Export</button>
+      <button id="closeBtn1">Close</button>
+    </div>
+  </section>
+
+  <section id="running" hidden>
+    <div id="phase">Starting…</div>
+    <div class="bar"><div id="barFill"></div></div>
+    <div class="label muted" id="progressLabel">&nbsp;</div>
+    <div class="muted" id="fileCount">0 files</div>
+  </section>
+
+  <section id="result" hidden>
+    <div><strong>Export ready</strong> <span class="muted" id="zipInfo"></span></div>
+    <dl id="counts"></dl>
+    <details id="warningsBox" hidden>
+      <summary id="warningsTitle"></summary>
+      <ul class="warnings" id="warningsList"></ul>
+    </details>
+    <div class="row">
+      <a class="button primary grow" id="downloadLink" href="#" download>Download zip</a>
+      <button id="againBtn">Back</button>
+      <button id="closeBtn2">Close</button>
+    </div>
+  </section>
+
+  <section id="failure" hidden>
+    <div class="error">Export failed</div>
+    <p id="errorMessage"></p>
+    <pre id="errorStack"></pre>
+    <div class="row">
+      <button id="copyBtn" class="grow">Copy error</button>
+      <button id="backBtn">Back</button>
+      <button id="closeBtn3">Close</button>
+    </div>
+  </section>
+
+<script>
+// ZIP-START
+// Minimal zip writer. ui.html must be self-contained (Figma inlines it and the
+// plugin has no network access), so a library like JSZip cannot be loaded.
+// Text formats are deflated with CompressionStream when the browser has it;
+// binaries (PNG, JPEG…) are already compressed and are stored as-is. No ZIP64.
+const ZIP_MAX_ENTRIES = 0xFFFF;
+const ZIP_MAX_BYTES = 0xFFFFFFFF;
+const ZIP_DEFLATE_EXT = /\.(json|svg|md)$/i;
+
+const CRC_TABLE = (function () {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function zipBytes(data) {
+  if (typeof data === 'string') return new TextEncoder().encode(data);
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  throw new Error('Unsupported file data type');
+}
+
+async function deflateRaw(bytes) {
+  if (typeof CompressionStream === 'undefined') return null;
+  try {
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch (e) {
+    return null;
+  }
+}
+
+function dosDateTime(d) {
+  const year = Math.max(1980, d.getFullYear());
+  return {
+    time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+    date: ((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()
+  };
+}
+
+const ZIP_LIMIT_HINT = ' Try exporting a selection instead of the whole file, or turn PNG export off.';
+
+// files: [{ path, data: string | Uint8Array | ArrayBuffer }]. Returns a Blob built
+// from parts, so the whole archive never has to sit in one contiguous buffer.
+async function buildZip(files, when) {
+  if (files.length > ZIP_MAX_ENTRIES) {
+    throw new Error('Too many files for a zip without ZIP64 (' + files.length + ' > 65535).' + ZIP_LIMIT_HINT);
+  }
+  const enc = new TextEncoder();
+  const dt = dosDateTime(when || new Date());
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  let centralSize = 0;
+  for (let i = 0; i < files.length; i++) {
+    const name = enc.encode(files[i].path);
+    const raw = zipBytes(files[i].data);
+    const crc = crc32(raw);
+    let method = 0;
+    let body = raw;
+    if (ZIP_DEFLATE_EXT.test(files[i].path)) {
+      const deflated = await deflateRaw(raw);
+      if (deflated && deflated.length < raw.length) {
+        method = 8;
+        body = deflated;
+      }
+    }
+    if (raw.length >= ZIP_MAX_BYTES || offset + 30 + name.length + body.length >= ZIP_MAX_BYTES) {
+      throw new Error('The export is larger than 4 GiB, which needs ZIP64.' + ZIP_LIMIT_HINT);
+    }
+
+    const local = new Uint8Array(30 + name.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);          // version needed: 2.0
+    lv.setUint16(6, 0x0800, true);      // flag: file name is UTF-8
+    lv.setUint16(8, method, true);
+    lv.setUint16(10, dt.time, true);
+    lv.setUint16(12, dt.date, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, body.length, true);
+    lv.setUint32(22, raw.length, true);
+    lv.setUint16(26, name.length, true);
+    lv.setUint16(28, 0, true);
+    local.set(name, 30);
+
+    const cen = new Uint8Array(46 + name.length);
+    const cv = new DataView(cen.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);          // made by: MS-DOS, 2.0
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, method, true);
+    cv.setUint16(12, dt.time, true);
+    cv.setUint16(14, dt.date, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, body.length, true);
+    cv.setUint32(24, raw.length, true);
+    cv.setUint16(28, name.length, true);
+    // extra length, comment length, disk number, internal and external attributes: 0
+    cv.setUint32(42, offset, true);
+    cen.set(name, 46);
+
+    parts.push(local, body);
+    central.push(cen);
+    offset += local.length + body.length;
+    centralSize += cen.length;
+  }
+  if (offset + centralSize >= ZIP_MAX_BYTES) {
+    throw new Error('The export is larger than 4 GiB, which needs ZIP64.' + ZIP_LIMIT_HINT);
+  }
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  return new Blob(parts.concat(central, [end]), { type: 'application/zip' });
+}
+// ZIP-END
+
+const $ = (id) => document.getElementById(id);
+const sections = ['setup', 'running', 'result', 'failure'];
+let files = [];
+let downloadUrl = null;
+let selectionCount = 0;
+
+function show(id) {
+  for (const s of sections) $(s).hidden = s !== id;
+}
+
+function send(msg) {
+  parent.postMessage({ pluginMessage: msg }, '*');
+}
+
+function setSelection(count) {
+  selectionCount = count;
+  const radio = document.querySelector('input[name=scope][value=selection]');
+  radio.disabled = count === 0;
+  $('selectionLabel').classList.toggle('disabled', count === 0);
+  $('selectionText').textContent = count === 0
+    ? 'Selection (nothing selected)'
+    : 'Selection (' + count + ' layer' + (count === 1 ? '' : 's') + ')';
+  if (count === 0 && radio.checked) document.querySelector('input[name=scope][value=file]').checked = true;
+}
+
+function formatBytes(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function showError(message, stack) {
+  $('errorMessage').textContent = message;
+  $('errorStack').textContent = stack || '';
+  $('errorStack').hidden = !stack;
+  show('failure');
+}
+
+async function finish(msg) {
+  $('phase').textContent = 'Building zip…';
+  $('progressLabel').textContent = files.length + ' files';
+  $('barFill').style.width = '100%';
+  let blob;
+  try {
+    blob = await buildZip(files, new Date());
+  } catch (e) {
+    showError(e.message, '');
+    return;
+  }
+  files = [];
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  downloadUrl = URL.createObjectURL(blob);
+  // The download is a real link the user clicks: browsers (and Figma's plugin
+  // iframe) allow user-initiated downloads more reliably than scripted ones.
+  const link = $('downloadLink');
+  link.href = downloadUrl;
+  link.download = msg.zipName;
+  $('zipInfo').textContent = msg.zipName + ' · ' + formatBytes(blob.size);
+
+  const counts = msg.summary.counts;
+  const dl = $('counts');
+  dl.textContent = '';
+  for (const key of Object.keys(counts)) {
+    const dt = document.createElement('dt');
+    dt.textContent = key;
+    const dd = document.createElement('dd');
+    dd.textContent = counts[key];
+    dl.append(dt, dd);
+  }
+  const warnings = msg.summary.warnings || [];
+  $('warningsBox').hidden = warnings.length === 0;
+  $('warningsTitle').textContent = warnings.length + ' warning' + (warnings.length === 1 ? '' : 's');
+  const list = $('warningsList');
+  list.textContent = '';
+  for (const w of warnings.slice(0, 300)) {
+    const li = document.createElement('li');
+    li.textContent = w;
+    list.append(li);
+  }
+  if (warnings.length > 300) {
+    const li = document.createElement('li');
+    li.textContent = '… ' + (warnings.length - 300) + ' more in export.json';
+    list.append(li);
+  }
+  show('result');
+}
+
+window.onmessage = (event) => {
+  const msg = event.data && event.data.pluginMessage;
+  if (!msg) return;
+  switch (msg.type) {
+    case 'init':
+      $('fileName').textContent = msg.fileName;
+      setSelection(msg.selectionCount);
+      break;
+    case 'selection':
+      setSelection(msg.count);
+      break;
+    case 'progress': {
+      $('phase').textContent = msg.phase;
+      $('progressLabel').textContent = msg.label || '\u00a0';
+      const pct = msg.total > 0 ? Math.round((msg.done / msg.total) * 100) : 0;
+      $('barFill').style.width = pct + '%';
+      break;
+    }
+    case 'file':
+      files.push({ path: msg.path, data: msg.data });
+      $('fileCount').textContent = files.length + ' files';
+      break;
+    case 'done':
+      finish(msg);
+      break;
+    case 'error':
+      files = [];
+      showError(msg.message, msg.stack);
+      break;
+  }
+};
+
+$('exportBtn').onclick = () => {
+  files = [];
+  const scope = document.querySelector('input[name=scope]:checked').value;
+  const options = {
+    scope: scope === 'selection' && selectionCount > 0 ? 'selection' : 'file',
+    png: $('optPng').checked,
+    pngScale: Number($('optScale').value),
+    svg: $('optSvg').checked,
+    images: $('optImages').checked
+  };
+  $('phase').textContent = 'Starting…';
+  $('progressLabel').textContent = '\u00a0';
+  $('barFill').style.width = '0';
+  $('fileCount').textContent = '0 files';
+  show('running');
+  send({ type: 'start', options });
+};
+
+$('optPng').onchange = () => { $('optScale').disabled = !$('optPng').checked; };
+
+for (const id of ['closeBtn1', 'closeBtn2', 'closeBtn3']) $(id).onclick = () => send({ type: 'close' });
+$('againBtn').onclick = () => show('setup');
+$('backBtn').onclick = () => show('setup');
+
+$('copyBtn').onclick = async () => {
+  const text = $('errorMessage').textContent + '\n\n' + $('errorStack').textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    // The Clipboard API is often blocked inside plugin iframes; fall back to execCommand.
+    const area = document.createElement('textarea');
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  $('copyBtn').textContent = 'Copied';
+  setTimeout(() => { $('copyBtn').textContent = 'Copy error'; }, 1500);
+};
+</script>
+</body>
+</html>
